@@ -1,4 +1,3 @@
-"""Object3 читає CSV із буфера та малює графік через Canvas із Lab5."""
 import tkinter as tk
 
 from points import Parameters, decode_points

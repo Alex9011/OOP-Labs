@@ -1,4 +1,3 @@
-"""Object2 генерує таблицю цілих точок і копіює CSV до буфера обміну."""
 from tkinter import ttk
 
 from points import Parameters, checksum, encode_points

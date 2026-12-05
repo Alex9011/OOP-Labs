@@ -1,4 +1,3 @@
-"""Менеджер Lab6. Усі три програми мають окремі процеси."""
 import os
 import queue
 import tkinter as tk

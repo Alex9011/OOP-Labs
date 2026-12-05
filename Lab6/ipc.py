@@ -1,4 +1,3 @@
-"""Локальні повідомлення JSON через тимчасові файли."""
 import errno
 import getpass
 import json

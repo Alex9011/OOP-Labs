@@ -1,4 +1,3 @@
-"""Життєвий цикл окремого вікна Object2 або Object3."""
 import os
 import tkinter as tk
 from tkinter import messagebox, ttk

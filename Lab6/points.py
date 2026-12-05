@@ -1,4 +1,3 @@
-"""Параметри варіанта 0 та текстовий формат масиву точок."""
 from dataclasses import dataclass
 from hashlib import sha256
 from random import randint

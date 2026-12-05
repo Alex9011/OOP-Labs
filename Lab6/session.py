@@ -1,4 +1,3 @@
-"""Пошук процесів та послідовність команд одного сеансу."""
 import subprocess
 import sys
 import time
