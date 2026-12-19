@@ -1,6 +1,7 @@
+"""Object2 генерує цілі точки, показує їх і повертає масив через TCP."""
 from tkinter import ttk
 
-from points import Parameters, checksum, encode_points
+from points import Parameters
 from worker import Worker, run_worker
 
 
@@ -27,18 +28,14 @@ class PointTable(Worker):
         try:
             params = Parameters(**data['params'])
             points = params.generate()
-            text = encode_points(points)
-            self.root.clipboard_clear()
-            self.root.clipboard_append(text)
-            self.root.update_idletasks()
             self.tree.delete(*self.tree.get_children())
             for index, (x, y) in enumerate(points, 1):
                 self.tree.insert('', 'end', values=(index, x, y))
         except Exception:
             self.status.set('Помилка під час генерування')
             raise
-        self.status.set(f'Точок: {len(points)}. CSV записано до буфера обміну.')
-        return {'state': 'READY', 'count': len(points), 'checksum': checksum(text)}
+        self.status.set(f'Сформовано {len(points)} точок для передавання через TCP.')
+        return {'state': 'READY', 'count': len(points), 'points': points}
 
 
 def main():

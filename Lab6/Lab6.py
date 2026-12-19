@@ -1,3 +1,4 @@
+"""Менеджер Lab6. Усі три програми мають окремі процеси."""
 import os
 import queue
 import tkinter as tk
@@ -64,7 +65,7 @@ class Application:
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.future = None
         self.closing = False
-        root.title('Lab6 — Менеджер')
+        root.title('Lab6 — Менеджер TCP')
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.minsize(464, 196)
         root.geometry('510x219+12+38')
@@ -78,7 +79,7 @@ class Application:
 
         frame = ttk.Frame(root, padding=12)
         frame.pack(fill='both', expand=True)
-        ttk.Label(frame, text=f'Lab6  ·  PID {os.getpid()}',
+        ttk.Label(frame, text=f'Lab6  ·  PID {os.getpid()}  ·  TCP 127.0.0.1',
                   font=('TkDefaultFont', 13, 'bold')).pack(anchor='w')
         self.status = tk.StringVar(value='Варіант 0. Оберіть «Сеанс → Новий сеанс».')
         ttk.Label(frame, textvariable=self.status).pack(anchor='w', pady=(5, 7))

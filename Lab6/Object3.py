@@ -1,6 +1,7 @@
+"""Object3 отримує масив через TCP та малює графік на Canvas."""
 import tkinter as tk
 
-from points import Parameters, decode_points
+from points import Parameters, validate_points
 from worker import Worker, run_worker
 
 
@@ -20,17 +21,17 @@ class Graph(Worker):
     def handle(self, command, data):
         if command != 'PLOT':
             return super().handle(command, data)
-        self.status.set('Читання буфера обміну…')
+        self.status.set('Обробка точок, отриманих через TCP…')
         try:
             params = Parameters(**data['params'])
-            text = self.root.clipboard_get()
-            self.points = decode_points(text, params, data['checksum'])
+            points = validate_points(data['points'], params)
+            self.points = sorted(points, key=lambda point: point[0])
             self.params = params
             self.draw()
         except Exception:
-            self.status.set('Помилка під час читання або побудови')
+            self.status.set('Помилка під час обробки або побудови')
             raise
-        self.status.set(f'Точок: {len(self.points)}. Порядок — за зростанням x.')
+        self.status.set(f'Отримано через TCP: {len(self.points)} точок. Порядок за зростанням x.')
         return {'state': 'DRAWN', 'count': len(self.points)}
 
     def draw(self, event=None):

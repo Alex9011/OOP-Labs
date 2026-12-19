@@ -1,5 +1,5 @@
+"""Параметри варіанта 0 та перевірка отриманого масиву точок."""
 from dataclasses import dataclass
-from hashlib import sha256
 from random import randint
 
 
@@ -27,24 +27,16 @@ class Parameters:
                 for _ in range(self.nPoint)]
 
 
-def encode_points(points):
-    return 'x,y\n' + ''.join(f'{x},{y}\n' for x, y in points)
-
-
-def checksum(text):
-    return sha256(text.replace('\r\n', '\n').encode()).hexdigest()
-
-
-def decode_points(text, params, expected):
-    if checksum(text) != expected:
-        raise ValueError('Буфер обміну змінився. Повторіть сеанс.')
-    header, *rows = text.splitlines()
-    if header != 'x,y' or len(rows) != params.nPoint:
-        raise ValueError('Некоректний формат або кількість точок.')
+def validate_points(data, params):
+    if not isinstance(data, list) or len(data) != params.nPoint:
+        raise ValueError('Некоректна кількість точок.')
     points = []
-    for row in rows:
-        x, y = map(int, row.split(','))
+    for point in data:
+        if (not isinstance(point, (list, tuple)) or len(point) != 2
+                or any(type(value) is not int for value in point)):
+            raise ValueError('Кожна точка має містити два цілі числа.')
+        x, y = point
         if not (params.xMin <= x <= params.xMax and params.yMin <= y <= params.yMax):
             raise ValueError('Точка виходить за межі діапазонів.')
         points.append((x, y))
-    return sorted(points, key=lambda point: point[0])
+    return points

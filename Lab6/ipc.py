@@ -1,19 +1,29 @@
-import errno
-import getpass
+"""Обмін JSON-повідомленнями через TCP між окремими процесами."""
 import json
 import os
-import shutil
-import sys
+import queue
+import socket
+import struct
+import threading
 import time
-from hashlib import sha256
-from pathlib import Path
-from tempfile import gettempdir, mkdtemp
 
-ROLES = ('Object2', 'Object3')
+HOST = '127.0.0.1'
+BASE_PORT = int(os.environ.get('LAB6_BASE_PORT', '46062'))
+if not 1024 <= BASE_PORT <= 65534:
+    raise ValueError('LAB6_BASE_PORT має бути в межах 1024–65534.')
+PORTS = {
+    role: int(os.environ.get(f'LAB6_{role.upper()}_PORT', str(BASE_PORT + offset)))
+    for offset, role in enumerate(('Object2', 'Object3'))
+}
+if any(not 1024 <= port <= 65535 for port in PORTS.values()):
+    raise ValueError('TCP-порт має бути в межах 1024–65535.')
+ROLES = tuple(PORTS)
+PROTOCOL = 'lab6-tcp-1'
+MAX_MESSAGE = 128 * 1024
 DEFAULT_TIMEOUT = 12
 
 
-class WorkerNotRunning(RuntimeError):
+class WorkerNotRunning(ConnectionError):
     pass
 
 
@@ -21,129 +31,183 @@ class WorkerAlreadyRunning(RuntimeError):
     pass
 
 
-def mailbox(role):
-    if role not in ROLES:
-        raise ValueError(f'Невідомий об’єкт: {role}.')
-    entry = sys.executable if getattr(sys, 'frozen', False) else sys.argv[0]
-    folder = os.path.normcase(str(Path(entry).resolve().parent))
-    user = str(os.getuid()) if hasattr(os, 'getuid') else getpass.getuser()
-    key = sha256(f'{user}|{folder}'.encode('utf-8')).hexdigest()[:24]
-    path = Path(gettempdir()) / f'oop-lab6-{key}' / role
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return path
-
-
-def claim_lock(folder):
-    """Повертає відкритий файл із блокуванням або None, якщо він зайнятий."""
-    file = (folder / 'worker.lock').open('a+b')
+def server_socket():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        if file.tell() == 0:
-            file.write(b'0')
-            file.flush()
-        file.seek(0)
         if os.name == 'nt':
-            import msvcrt
-            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         else:
-            import fcntl
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as error:
-        file.close()
-        if error.errno in (errno.EACCES, errno.EAGAIN):
-            return None
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    except OSError:
+        sock.close()
         raise
-    return file
+    return sock
 
 
-def write_message(path, message):
-    temp = path.with_suffix('.tmp')
-    temp.write_text(json.dumps(message, ensure_ascii=False), encoding='utf-8')
-    temp.replace(path)
+def free_port(port=0):
+    """Перевірити порт через bind; 0 означає вибір порту системою."""
+    with server_socket() as sock:
+        try:
+            sock.bind((HOST, port))
+        except OSError:
+            return None
+        return sock.getsockname()[1]
+
+
+def recv_exact(conn, size):
+    """TCP може передати повідомлення кількома частинами."""
+    data = bytearray()
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError('З’єднання закрито до кінця повідомлення.')
+        data.extend(chunk)
+    return bytes(data)
+
+
+def send_message(conn, message):
+    payload = json.dumps(message, ensure_ascii=False).encode('utf-8')
+    if len(payload) > MAX_MESSAGE:
+        raise ValueError('Повідомлення завелике.')
+    conn.sendall(struct.pack('!I', len(payload)) + payload)
+
+
+def receive_message(conn):
+    size = struct.unpack('!I', recv_exact(conn, 4))[0]
+    if not 0 < size <= MAX_MESSAGE:
+        raise ValueError('Некоректна довжина повідомлення.')
+    message = json.loads(recv_exact(conn, size).decode('utf-8'))
+    if not isinstance(message, dict):
+        raise ValueError('Потрібен JSON-об’єкт.')
+    return message
 
 
 def request(role, command, *, timeout=DEFAULT_TIMEOUT, **fields):
-    folder = mailbox(role)
-    lock = claim_lock(folder)
-    if lock is not None:
-        lock.close()
-        raise WorkerNotRunning(f'{role} ще не запущено.')
-    job = Path(mkdtemp(prefix='job-', dir=folder))
+    """TCP-клієнт Lab6 надсилає команду й отримує відповідь."""
+    address = (HOST, PORTS[role])
     try:
-        write_message(job / 'request.json',
-                      dict(command=command, expires=time.time() + timeout, **fields))
-        until = time.monotonic() + timeout
-        while time.monotonic() < until:
-            try:
-                reply = json.loads((job / 'reply.json').read_text(encoding='utf-8'))
-            except FileNotFoundError:
-                time.sleep(0.035)
-                continue
-            if not reply.get('ok'):
-                raise ValueError(f'{role} ({command}): {reply["error"]}')
-            return reply
-        raise TimeoutError(f'{role} не підтвердив команду {command} за {timeout} с.')
-    finally:
-        shutil.rmtree(job, ignore_errors=True)
+        conn = socket.create_connection(address, timeout=min(timeout, 1))
+    except ConnectionRefusedError as error:
+        raise WorkerNotRunning(f'{role} ще не працює на {HOST}:{PORTS[role]}.') from error
+    except TimeoutError as error:
+        raise TimeoutError(f'{role} ({command}): не вдалося підключитися до TCP {HOST}:{PORTS[role]}.') from error
+    except OSError as error:
+        raise RuntimeError(f'{role} ({command}), TCP {HOST}:{PORTS[role]}: {error}') from error
+    try:
+        with conn:
+            conn.settimeout(timeout)
+            send_message(conn, dict(protocol=PROTOCOL, role=role, command=command,
+                                    expires=time.time() + timeout, **fields))
+            # Клієнт першим завершує запис у TCP-з’єднання.
+            conn.shutdown(socket.SHUT_WR)
+            reply = receive_message(conn)
+    except TimeoutError as error:
+        raise TimeoutError(f'{role} ({command}): TCP {HOST}:{PORTS[role]} '
+                           f'не відповів за {timeout} с.') from error
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f'{role} ({command}), TCP {HOST}:{PORTS[role]}: {error}') from error
+
+    if reply.get('protocol') != PROTOCOL or reply.get('role') != role:
+        raise ValueError(f'На порту {PORTS[role]} відповіла інша програма.')
+    if not reply.get('ok'):
+        raise ValueError(f'{role} ({command}): {reply.get("error", "Помилка обробки")}')
+    return reply
 
 
 class Inbox:
-    """Читає команди та обробляє їх у циклі подій Tk."""
+    """TCP-сервер: мережеві потоки передають команди до головного потоку Tk."""
 
     def __init__(self, root, role, on_message, on_stop):
         self.root = root
         self.role = role
         self.on_message = on_message
         self.on_stop = on_stop
-        self.folder = mailbox(role)
-        for _ in range(3):
-            self.lock = claim_lock(self.folder)
-            if self.lock is not None:
+        self.messages = queue.Queue()
+        self.stopped = threading.Event()
+        self.exiting = threading.Event()
+        self.listener = server_socket()
+        try:
+            self.listener.bind((HOST, PORTS[role]))
+            self.listener.listen(8)
+            self.listener.settimeout(0.25)
+        except OSError:
+            self.listener.close()
+            try:
+                request(role, 'PING', timeout=1)
+            except (OSError, RuntimeError, ValueError):
+                raise OSError(f'Не вдалося відкрити TCP-порт {PORTS[role]}. '
+                              'Перевірте, чи він вільний.') from None
+            raise WorkerAlreadyRunning(f'{role} вже запущено.') from None
+
+        threading.Thread(target=self.serve, daemon=True).start()
+        self.poll_id = root.after(25, self.dispatch)
+
+    def serve(self):
+        while not self.stopped.is_set():
+            try:
+                conn, _ = self.listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
                 break
-            time.sleep(0.04)
-        else:
-            raise WorkerAlreadyRunning(f'{role} вже працює в окремому процесі.')
-        self.poll_id = root.after(35, self.dispatch)
+            threading.Thread(target=self.handle_connection, args=(conn,),
+                             daemon=True).start()
+
+    def handle_connection(self, conn):
+        reply = {}
+        with conn:
+            conn.settimeout(3)
+            try:
+                message = receive_message(conn)
+                if (message.get('protocol'), message.get('role')) != (PROTOCOL, self.role):
+                    raise ValueError('Невідповідний протокол або отримувач.')
+                expires = message.get('expires')
+                if not isinstance(expires, (int, float)):
+                    raise ValueError('Некоректний час очікування.')
+                remaining = min(DEFAULT_TIMEOUT, expires - time.time())
+                if not remaining > 0:
+                    raise ValueError('Час очікування команди минув.')
+                answer = queue.Queue(maxsize=1)
+                self.messages.put((message, answer))
+                reply = answer.get(timeout=remaining)
+            except queue.Empty:
+                reply = {'ok': False, 'error': 'Час очікування обробника вичерпано.'}
+            except (OSError, ValueError) as error:
+                reply = {'ok': False, 'error': str(error)}
+            try:
+                send_message(conn, dict(protocol=PROTOCOL, role=self.role, **reply))
+            except (OSError, ValueError):
+                pass
+        if reply.get('state') == 'STOPPING':
+            self.exiting.set()
 
     def dispatch(self):
-        for path in self.folder.glob('job-*/request.json'):
-            self.handle_file(path)
-        self.poll_id = self.root.after(35, self.dispatch)
-
-    def handle_file(self, path):
-        try:
-            message = json.loads(path.read_text(encoding='utf-8'))
-            path.unlink()
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as error:
-            self.reply(path.parent, {'ok': False, 'error': str(error)})
-            path.unlink(missing_ok=True)
-            return
-        if time.time() > message['expires']:
+        if self.exiting.is_set():
+            self.on_stop()
             return
         try:
-            command = message['command']
-            if command == 'PING':
-                result = {'pid': os.getpid()}
-            elif command == 'EXIT':
-                result = {'state': 'STOPPING'}
-                self.root.after(100, self.on_stop)
-            else:
-                result = self.on_message(command, message)
-            reply = {'ok': True, **result}
-        except Exception as error:
-            reply = {'ok': False, 'error': str(error)}
-        self.reply(path.parent, reply)
-
-    def reply(self, folder, message):
-        try:
-            write_message(folder / 'reply.json', message)
-        except FileNotFoundError:
-            # Менеджер уже завершив очікування і прибрав папку запиту.
+            message, answer = self.messages.get_nowait()
+        except queue.Empty:
             pass
+        else:
+            try:
+                command = message['command']
+                if time.time() > message['expires']:
+                    raise ValueError('Час очікування команди минув.')
+                if command == 'PING':
+                    result = {'pid': os.getpid()}
+                elif command == 'EXIT':
+                    result = {'state': 'STOPPING'}
+                else:
+                    result = self.on_message(command, message)
+                answer.put({'ok': True, **result})
+            except Exception as error:
+                answer.put({'ok': False, 'error': str(error)})
+        if not self.stopped.is_set():
+            self.poll_id = self.root.after(25, self.dispatch)
 
     def close(self):
-        if self.lock is not None:
+        if not self.stopped.is_set():
+            self.stopped.set()
             self.root.after_cancel(self.poll_id)
-            self.lock.close()
-            self.lock = None
+            self.listener.close()

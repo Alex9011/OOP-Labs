@@ -1,3 +1,4 @@
+"""Зібрати три окремі пакети Python із потрібними модулями."""
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
